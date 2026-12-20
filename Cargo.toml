@@ -1,0 +1,16 @@
+[package]
+name = "kolibri"
+version = "0.1.0"
+edition = "2024"
+description = "Modern terminal MP3 player with local folder-based library"
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+rodio = { version = "0.20", default-features = false, features = ["symphonia-mp3"] }
+lofty = "0.22"
+walkdir = "2.5"
+crossbeam-channel = "0.5"
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+dirs = "6.0"
