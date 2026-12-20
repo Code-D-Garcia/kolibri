@@ -3,14 +3,14 @@ pub mod playlists;
 pub mod theme;
 pub mod tracks;
 
-use crate::app::{App, RootModalState};
+use crate::app::{App, InputModalState};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
-pub fn render(frame: &mut Frame, app: &App) {
+pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(theme::BG)), area);
 
@@ -35,7 +35,21 @@ pub fn render(frame: &mut Frame, app: &App) {
     player_bar::render(frame, main_chunks[2], app);
 
     if let Some(modal) = &app.root_modal {
-        render_root_modal(frame, area, modal);
+        render_input_modal(
+            frame,
+            area,
+            " Vincular carpeta raíz de música ",
+            "Introduce la ruta de tu carpeta con MP3 (las subcarpetas serán playlists):",
+            modal,
+        );
+    } else if let Some(modal) = &app.new_playlist_modal {
+        render_input_modal(
+            frame,
+            area,
+            " Nueva playlist (carpeta en raíz) ",
+            "Nombre de la nueva carpeta/playlist (p. ej. Rock o Jazz/90s):",
+            modal,
+        );
     }
 }
 
@@ -75,13 +89,19 @@ fn render_header(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(header, area);
 }
 
-fn render_root_modal(frame: &mut Frame, area: Rect, modal: &RootModalState) {
+fn render_input_modal(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    description: &str,
+    modal: &InputModalState,
+) {
     let popup_area = centered_rect(70, 9, area);
     frame.render_widget(Clear, popup_area);
 
     let block = Block::default()
         .title(Span::styled(
-            " Vincular carpeta raíz de música ",
+            title,
             Style::default()
                 .fg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
@@ -104,7 +124,7 @@ fn render_root_modal(frame: &mut Frame, area: Rect, modal: &RootModalState) {
         ])
         .split(inner);
 
-    let help = Paragraph::new("Introduce la ruta de tu carpeta con MP3 (las subcarpetas serán playlists):")
+    let help = Paragraph::new(description)
         .style(Style::default().fg(theme::TEXT_PRIMARY))
         .wrap(Wrap { trim: true });
     frame.render_widget(help, rows[0]);

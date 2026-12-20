@@ -7,7 +7,7 @@ use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, LineGauge, Paragraph};
 
-pub fn render(frame: &mut Frame, area: Rect, app: &App) {
+pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(theme::BORDER_TYPE)
@@ -26,7 +26,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(inner);
 
-    // Row 1: Now playing info + Shuffle / Repeat / Volume
     let (status_icon, title_text, artist_text) = match &app.now_playing {
         Some(track) => {
             let icon = if app.is_paused {
@@ -38,7 +37,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
             };
             (icon, track.title.as_str(), track.artist.as_str())
         }
-        None => ("♪ ", "Nada reproduciéndose", "Pulsa Enter en una canción"),
+        None => ("♪ ", "Nada reproduciéndose", "Pulsa Enter o doble clic en una canción"),
     };
 
     let vol_pct = (app.config.volume * 100.0).round() as u8;
@@ -79,7 +78,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
     ]);
     frame.render_widget(Paragraph::new(flags_line), info_chunks[1]);
 
-    // Row 2: Progress bar + timestamps
     let pos_str = format_duration(app.position);
     let dur_str = app
         .duration
@@ -101,6 +99,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         ])
         .split(rows[1]);
 
+    app.areas.progress_bar = progress_chunks[1];
+
     frame.render_widget(
         Paragraph::new(pos_str).style(Style::default().fg(theme::TEXT_MUTED)),
         progress_chunks[0],
@@ -118,9 +118,8 @@ pub fn render(frame: &mut Frame, area: Rect, app: &App) {
         progress_chunks[2],
     );
 
-    // Row 3: Keybindings hint bar
     let hints = Paragraph::new(
-        "Tab/←→ Panel │ ↑↓ Mover │ Enter Reproducir │ Espacio Pausa │ n/p Sig/Ant │ +/- Vol │ s Shuffle │ r Repeat │ o Raíz │ q Salir",
+        "Tab Panel │ Enter Play │ Espacio Pausa │ ,/. Seek │ n/p Sig/Ant │ / Buscar │ N Nueva Playlist │ s/r Modos │ o Raíz │ q Salir",
     )
     .style(Style::default().fg(theme::TEXT_MUTED));
     frame.render_widget(hints, rows[2]);

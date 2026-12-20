@@ -1,7 +1,9 @@
 use crate::audio::{AudioEvent, AudioHandle};
 use crate::config::{AppConfig, RepeatMode};
 use crate::library::{PlaylistEntry, TrackInfo, list_playlists, scan_tracks};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::Rect;
+use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -12,9 +14,17 @@ pub enum FocusPane {
 }
 
 #[derive(Debug, Clone)]
-pub struct RootModalState {
+pub struct InputModalState {
     pub input: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LayoutAreas {
+    pub playlists_inner: Rect,
+    pub tracks_inner: Rect,
+    pub tracks_header_height: u16,
+    pub progress_bar: Rect,
 }
 
 pub struct App {
@@ -22,8 +32,10 @@ pub struct App {
     pub audio: AudioHandle,
     pub playlists: Vec<PlaylistEntry>,
     pub selected_playlist: usize,
+    pub playlists_offset: usize,
     pub tracks: Vec<TrackInfo>,
     pub selected_track: usize,
+    pub tracks_offset: usize,
     pub queue: Vec<TrackInfo>,
     pub queue_index: Option<usize>,
     pub now_playing: Option<TrackInfo>,
@@ -32,7 +44,11 @@ pub struct App {
     pub is_playing: bool,
     pub is_paused: bool,
     pub focus: FocusPane,
-    pub root_modal: Option<RootModalState>,
+    pub root_modal: Option<InputModalState>,
+    pub new_playlist_modal: Option<InputModalState>,
+    pub search_query: String,
+    pub search_active: bool,
+    pub areas: LayoutAreas,
     pub status_message: Option<(String, Instant)>,
     pub should_quit: bool,
 }
@@ -44,8 +60,10 @@ impl App {
             audio,
             playlists: Vec::new(),
             selected_playlist: 0,
+            playlists_offset: 0,
             tracks: Vec::new(),
             selected_track: 0,
+            tracks_offset: 0,
             queue: Vec::new(),
             queue_index: None,
             now_playing: None,
@@ -55,6 +73,10 @@ impl App {
             is_paused: false,
             focus: FocusPane::Playlists,
             root_modal: None,
+            new_playlist_modal: None,
+            search_query: String::new(),
+            search_active: false,
+            areas: LayoutAreas::default(),
             status_message: None,
             should_quit: false,
         };
@@ -66,7 +88,7 @@ impl App {
                 .or_else(dirs::home_dir)
                 .map(|p| p.display().to_string())
                 .unwrap_or_default();
-            app.root_modal = Some(RootModalState {
+            app.root_modal = Some(InputModalState {
                 input: default_input,
                 error: None,
             });
@@ -91,7 +113,6 @@ impl App {
 
         self.playlists = list_playlists(&root);
 
-        // Restore last selected playlist if available.
         if let Some(last) = &self.config.last_playlist
             && let Some(idx) = self
                 .playlists
@@ -111,10 +132,31 @@ impl App {
             self.config.last_playlist = Some(playlist.relative_path.clone());
             self.tracks = scan_tracks(playlist);
             self.selected_track = 0;
+            self.tracks_offset = 0;
         } else {
             self.tracks.clear();
             self.selected_track = 0;
+            self.tracks_offset = 0;
         }
+    }
+
+    /// Returns indices into `self.tracks` matching the active `search_query`.
+    pub fn filtered_track_indices(&self) -> Vec<usize> {
+        let query = self.search_query.trim().to_lowercase();
+        if query.is_empty() {
+            return (0..self.tracks.len()).collect();
+        }
+        self.tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                t.title.to_lowercase().contains(&query)
+                    || t.artist.to_lowercase().contains(&query)
+                    || t.album.to_lowercase().contains(&query)
+                    || t.file_name.to_lowercase().contains(&query)
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn set_status(&mut self, msg: impl Into<String>) {
@@ -189,10 +231,11 @@ impl App {
     }
 
     pub fn play_selected_track(&mut self) {
-        if self.tracks.is_empty() {
+        let visible = self.filtered_track_indices();
+        if visible.is_empty() {
             return;
         }
-        self.queue = self.tracks.clone();
+        self.queue = visible.iter().map(|&i| self.tracks[i].clone()).collect();
         let idx = self.selected_track.min(self.queue.len().saturating_sub(1));
         self.play_queue_index(idx);
     }
@@ -264,6 +307,24 @@ impl App {
         }
     }
 
+    pub fn seek_relative(&mut self, delta_secs: i64) {
+        if !self.is_playing {
+            return;
+        }
+        let mut target = if delta_secs >= 0 {
+            self.position
+                .saturating_add(Duration::from_secs(delta_secs as u64))
+        } else {
+            self.position
+                .saturating_sub(Duration::from_secs((-delta_secs) as u64))
+        };
+        if let Some(total) = self.duration {
+            target = target.min(total);
+        }
+        self.position = target;
+        self.audio.seek(target);
+    }
+
     pub fn open_root_modal(&mut self) {
         let initial = self
             .config
@@ -272,8 +333,19 @@ impl App {
             .map(|p| p.display().to_string())
             .or_else(|| dirs::audio_dir().map(|p| p.display().to_string()))
             .unwrap_or_default();
-        self.root_modal = Some(RootModalState {
+        self.root_modal = Some(InputModalState {
             input: initial,
+            error: None,
+        });
+    }
+
+    pub fn open_new_playlist_modal(&mut self) {
+        if self.config.root_dir.is_none() {
+            self.set_status("Primero vincula una carpeta raíz (o)");
+            return;
+        }
+        self.new_playlist_modal = Some(InputModalState {
+            input: String::new(),
             error: None,
         });
     }
@@ -285,18 +357,44 @@ impl App {
         }
 
         if self.root_modal.is_some() {
-            self.handle_modal_key(key);
+            self.handle_root_modal_key(key);
             return;
         }
 
+        if self.new_playlist_modal.is_some() {
+            self.handle_new_playlist_modal_key(key);
+            return;
+        }
+
+        if self.search_active {
+            self.handle_search_key(key);
+            return;
+        }
+
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Esc => {
+                if !self.search_query.is_empty() {
+                    self.search_query.clear();
+                    self.selected_track = 0;
+                    self.tracks_offset = 0;
+                }
+            }
+            KeyCode::Char('/') => {
+                self.search_active = true;
+                self.focus = FocusPane::Tracks;
+            }
             KeyCode::Tab => {
                 self.focus = match self.focus {
                     FocusPane::Playlists => FocusPane::Tracks,
                     FocusPane::Tracks => FocusPane::Playlists,
                 };
             }
+            KeyCode::Left if shift => self.seek_relative(-5),
+            KeyCode::Right if shift => self.seek_relative(5),
+            KeyCode::Char(',') => self.seek_relative(-5),
+            KeyCode::Char('.') => self.seek_relative(5),
             KeyCode::Left | KeyCode::Char('h') => self.focus = FocusPane::Playlists,
             KeyCode::Right | KeyCode::Char('l') => self.focus = FocusPane::Tracks,
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
@@ -317,6 +415,7 @@ impl App {
             }
             KeyCode::Char('n') => self.play_next(),
             KeyCode::Char('p') => self.play_previous(),
+            KeyCode::Char('N') => self.open_new_playlist_modal(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(0.05),
             KeyCode::Char('-') => self.adjust_volume(-0.05),
             KeyCode::Char('s') => {
@@ -337,7 +436,98 @@ impl App {
         }
     }
 
-    fn handle_modal_key(&mut self, key: KeyEvent) {
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.root_modal.is_some() || self.new_playlist_modal.is_some() {
+            return;
+        }
+
+        let col = mouse.column;
+        let row = mouse.row;
+
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if rect_contains(self.areas.playlists_inner, col, row) {
+                    self.focus = FocusPane::Playlists;
+                    let clicked = self.playlists_offset + (row - self.areas.playlists_inner.y) as usize;
+                    if clicked < self.playlists.len() && clicked != self.selected_playlist {
+                        self.selected_playlist = clicked;
+                        self.load_selected_playlist_tracks();
+                    }
+                } else if rect_contains(self.areas.tracks_inner, col, row) {
+                    self.focus = FocusPane::Tracks;
+                    let rel_y = row - self.areas.tracks_inner.y;
+                    if rel_y >= self.areas.tracks_header_height {
+                        let clicked =
+                            self.tracks_offset + (rel_y - self.areas.tracks_header_height) as usize;
+                        let visible_len = self.filtered_track_indices().len();
+                        if clicked < visible_len {
+                            if self.selected_track == clicked {
+                                self.play_selected_track();
+                            } else {
+                                self.selected_track = clicked;
+                            }
+                        }
+                    }
+                } else if rect_contains(self.areas.progress_bar, col, row)
+                    && self.is_playing
+                    && let Some(total) = self.duration
+                    && self.areas.progress_bar.width > 0
+                {
+                    let ratio = (col - self.areas.progress_bar.x) as f64
+                        / self.areas.progress_bar.width as f64;
+                    let target = total.mul_f64(ratio.clamp(0.0, 1.0));
+                    self.position = target;
+                    self.audio.seek(target);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                if rect_contains(self.areas.playlists_inner, col, row) {
+                    self.focus = FocusPane::Playlists;
+                    self.move_selection(-1);
+                } else if rect_contains(self.areas.tracks_inner, col, row) {
+                    self.focus = FocusPane::Tracks;
+                    self.move_selection(-1);
+                }
+            }
+            MouseEventKind::ScrollDown => {
+                if rect_contains(self.areas.playlists_inner, col, row) {
+                    self.focus = FocusPane::Playlists;
+                    self.move_selection(1);
+                } else if rect_contains(self.areas.tracks_inner, col, row) {
+                    self.focus = FocusPane::Tracks;
+                    self.move_selection(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => {
+                self.search_query.clear();
+                self.search_active = false;
+                self.selected_track = 0;
+                self.tracks_offset = 0;
+            }
+            KeyCode::Enter => {
+                self.search_active = false;
+            }
+            KeyCode::Backspace => {
+                self.search_query.pop();
+                self.selected_track = 0;
+                self.tracks_offset = 0;
+            }
+            KeyCode::Char(c) => {
+                self.search_query.push(c);
+                self.selected_track = 0;
+                self.tracks_offset = 0;
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_root_modal_key(&mut self, key: KeyEvent) {
         let Some(modal) = self.root_modal.as_mut() else {
             return;
         };
@@ -382,6 +572,69 @@ impl App {
         }
     }
 
+    fn handle_new_playlist_modal_key(&mut self, key: KeyEvent) {
+        let Some(modal) = self.new_playlist_modal.as_mut() else {
+            return;
+        };
+
+        match key.code {
+            KeyCode::Esc => {
+                self.new_playlist_modal = None;
+            }
+            KeyCode::Backspace => {
+                modal.input.pop();
+                modal.error = None;
+            }
+            KeyCode::Char(c) => {
+                modal.input.push(c);
+                modal.error = None;
+            }
+            KeyCode::Enter => {
+                let name = modal.input.trim().to_string();
+                match self.create_playlist_folder(&name) {
+                    Ok(()) => {
+                        self.new_playlist_modal = None;
+                        self.set_status(format!("Playlist '{name}' creada"));
+                    }
+                    Err(err) => {
+                        if let Some(m) = self.new_playlist_modal.as_mut() {
+                            m.error = Some(err);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn create_playlist_folder(&mut self, name: &str) -> Result<(), String> {
+        let root = self
+            .config
+            .root_dir
+            .as_ref()
+            .ok_or_else(|| "No hay carpeta raíz vinculada".to_string())?;
+
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("El nombre no puede estar vacío.".to_string());
+        }
+        if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains("..") {
+            return Err("Nombre de carpeta inválido.".to_string());
+        }
+
+        let target = root.join(trimmed);
+        if target.exists() {
+            return Err("Ya existe una carpeta con ese nombre.".to_string());
+        }
+
+        fs::create_dir_all(&target).map_err(|e| format!("Error al crear carpeta: {e}"))?;
+
+        let rel = trimmed.replace('\\', "/");
+        self.config.last_playlist = Some(rel);
+        self.reload_library();
+        Ok(())
+    }
+
     fn move_selection(&mut self, delta: isize) {
         match self.focus {
             FocusPane::Playlists => {
@@ -396,7 +649,7 @@ impl App {
                 }
             }
             FocusPane::Tracks => {
-                let len = self.tracks.len();
+                let len = self.filtered_track_indices().len();
                 if len == 0 {
                     return;
                 }
@@ -417,6 +670,13 @@ impl App {
     }
 }
 
+fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+    col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
+}
+
 fn expand_tilde(input: &str) -> PathBuf {
     if let Some(rest) = input.strip_prefix("~/")
         && let Some(home) = dirs::home_dir()
@@ -429,4 +689,82 @@ fn expand_tilde(input: &str) -> PathBuf {
         return home;
     }
     PathBuf::from(input)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::metadata::TrackInfo;
+
+    fn dummy_app() -> App {
+        let audio = AudioHandle::spawn(0.8);
+        let cfg = AppConfig {
+            root_dir: None,
+            volume: 0.8,
+            shuffle: false,
+            repeat_mode: RepeatMode::Off,
+            last_playlist: None,
+        };
+        let mut app = App::new(cfg, audio);
+        app.root_modal = None;
+        app
+    }
+
+    #[test]
+    fn search_filters_tracks_case_insensitively() {
+        let mut app = dummy_app();
+        app.tracks = vec![
+            TrackInfo {
+                path: PathBuf::from("a.mp3"),
+                file_name: "a.mp3".into(),
+                title: "Bohemian Rhapsody".into(),
+                artist: "Queen".into(),
+                album: "A Night at the Opera".into(),
+                duration: None,
+                track_number: None,
+            },
+            TrackInfo {
+                path: PathBuf::from("b.mp3"),
+                file_name: "b.mp3".into(),
+                title: "Take Five".into(),
+                artist: "Dave Brubeck".into(),
+                album: "Time Out".into(),
+                duration: None,
+                track_number: None,
+            },
+        ];
+
+        app.search_query = "queen".into();
+        assert_eq!(app.filtered_track_indices(), vec![0]);
+
+        app.search_query = "TIME".into();
+        assert_eq!(app.filtered_track_indices(), vec![1]);
+
+        app.search_query.clear();
+        assert_eq!(app.filtered_track_indices(), vec![0, 1]);
+
+        app.shutdown();
+    }
+
+    #[test]
+    fn create_playlist_folder_rejects_invalid_and_creates_valid() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("kolibri_pl_{nanos}"));
+        fs::create_dir_all(&root).unwrap();
+
+        let mut app = dummy_app();
+        app.config.root_dir = Some(root.clone());
+
+        assert!(app.create_playlist_folder("").is_err());
+        assert!(app.create_playlist_folder("../escape").is_err());
+        assert!(app.create_playlist_folder("Synthwave").is_ok());
+        assert!(root.join("Synthwave").is_dir());
+        assert!(app.playlists.iter().any(|p| p.name == "Synthwave"));
+
+        app.shutdown();
+        let _ = fs::remove_dir_all(root);
+    }
 }
