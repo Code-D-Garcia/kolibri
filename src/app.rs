@@ -44,6 +44,10 @@ pub struct App {
     pub is_playing: bool,
     pub is_paused: bool,
     pub focus: FocusPane,
+    pub focus_mode: bool,
+    pub vinyl_angle: f64,
+    pub tonearm_pos: f64,
+    pub last_tick: Instant,
     pub root_modal: Option<InputModalState>,
     pub new_playlist_modal: Option<InputModalState>,
     pub show_help: bool,
@@ -73,6 +77,10 @@ impl App {
             is_playing: false,
             is_paused: false,
             focus: FocusPane::Playlists,
+            focus_mode: false,
+            vinyl_angle: 0.0,
+            tonearm_pos: 0.0,
+            last_tick: Instant::now(),
             root_modal: None,
             new_playlist_modal: None,
             show_help: false,
@@ -210,6 +218,16 @@ impl App {
                     self.set_status(err);
                 }
             }
+        }
+
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick).as_secs_f64();
+        self.last_tick = now;
+        if self.is_playing && !self.is_paused {
+            self.vinyl_angle = (self.vinyl_angle + dt * 2.2) % std::f64::consts::TAU;
+            self.tonearm_pos = (self.tonearm_pos + dt * 4.5).min(1.0);
+        } else {
+            self.tonearm_pos = (self.tonearm_pos - dt * 4.5).max(0.0);
         }
     }
 
@@ -386,42 +404,26 @@ impl App {
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('f') => {
+                self.focus_mode = !self.focus_mode;
+            }
             KeyCode::Esc => {
-                if !self.search_query.is_empty() {
+                if self.focus_mode {
+                    self.focus_mode = false;
+                } else if !self.search_query.is_empty() {
                     self.search_query.clear();
                     self.selected_track = 0;
                     self.tracks_offset = 0;
                 }
             }
-            KeyCode::Char('/') => {
-                self.search_active = true;
-                self.focus = FocusPane::Tracks;
-            }
-            KeyCode::Tab => {
-                self.focus = match self.focus {
-                    FocusPane::Playlists => FocusPane::Tracks,
-                    FocusPane::Tracks => FocusPane::Playlists,
-                };
-            }
             KeyCode::Left if shift => self.seek_relative(-5),
             KeyCode::Right if shift => self.seek_relative(5),
             KeyCode::Char(',') => self.seek_relative(-5),
             KeyCode::Char('.') => self.seek_relative(5),
-            KeyCode::Left | KeyCode::Char('h') => self.focus = FocusPane::Playlists,
-            KeyCode::Right | KeyCode::Char('l') => self.focus = FocusPane::Tracks,
-            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Enter => match self.focus {
-                FocusPane::Playlists => {
-                    self.load_selected_playlist_tracks();
-                    self.focus = FocusPane::Tracks;
-                }
-                FocusPane::Tracks => self.play_selected_track(),
-            },
             KeyCode::Char(' ') => {
                 if self.is_playing {
                     self.audio.toggle_pause();
-                } else {
+                } else if !self.focus_mode {
                     self.play_selected_track();
                 }
             }
@@ -433,7 +435,6 @@ impl App {
             }
             KeyCode::Char('n') => self.play_next(),
             KeyCode::Char('p') => self.play_previous(),
-            KeyCode::Char('N') => self.open_new_playlist_modal(),
             KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(0.05),
             KeyCode::Char('-') => self.adjust_volume(-0.05),
             KeyCode::Char('s') => {
@@ -445,6 +446,29 @@ impl App {
                 self.config.repeat_mode = self.config.repeat_mode.next();
                 self.set_status(format!("Repeat: {}", self.config.repeat_mode.label()));
             }
+            _ if self.focus_mode => {}
+            KeyCode::Char('/') => {
+                self.search_active = true;
+                self.focus = FocusPane::Tracks;
+            }
+            KeyCode::Tab => {
+                self.focus = match self.focus {
+                    FocusPane::Playlists => FocusPane::Tracks,
+                    FocusPane::Tracks => FocusPane::Playlists,
+                };
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.focus = FocusPane::Playlists,
+            KeyCode::Right | KeyCode::Char('l') => self.focus = FocusPane::Tracks,
+            KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
+            KeyCode::Enter => match self.focus {
+                FocusPane::Playlists => {
+                    self.load_selected_playlist_tracks();
+                    self.focus = FocusPane::Tracks;
+                }
+                FocusPane::Tracks => self.play_selected_track(),
+            },
+            KeyCode::Char('N') => self.open_new_playlist_modal(),
             KeyCode::Char('o') => self.open_root_modal(),
             KeyCode::Char('R') | KeyCode::F(5) => {
                 self.reload_library();
@@ -452,6 +476,22 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    fn try_seek_at(&mut self, col: u16, row: u16) -> bool {
+        if rect_contains(self.areas.progress_bar, col, row)
+            && self.is_playing
+            && let Some(total) = self.duration
+            && self.areas.progress_bar.width > 0
+        {
+            let ratio =
+                (col - self.areas.progress_bar.x) as f64 / self.areas.progress_bar.width as f64;
+            let target = total.mul_f64(ratio.clamp(0.0, 1.0));
+            self.position = target;
+            self.audio.seek(target);
+            return true;
+        }
+        false
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
@@ -464,6 +504,10 @@ impl App {
 
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.focus_mode {
+                    self.try_seek_at(col, row);
+                    return;
+                }
                 if rect_contains(self.areas.playlists_inner, col, row) {
                     self.focus = FocusPane::Playlists;
                     let clicked = self.playlists_offset + (row - self.areas.playlists_inner.y) as usize;
@@ -486,19 +530,11 @@ impl App {
                             }
                         }
                     }
-                } else if rect_contains(self.areas.progress_bar, col, row)
-                    && self.is_playing
-                    && let Some(total) = self.duration
-                    && self.areas.progress_bar.width > 0
-                {
-                    let ratio = (col - self.areas.progress_bar.x) as f64
-                        / self.areas.progress_bar.width as f64;
-                    let target = total.mul_f64(ratio.clamp(0.0, 1.0));
-                    self.position = target;
-                    self.audio.seek(target);
+                } else {
+                    self.try_seek_at(col, row);
                 }
             }
-            MouseEventKind::ScrollUp => {
+            MouseEventKind::ScrollUp if !self.focus_mode => {
                 if rect_contains(self.areas.playlists_inner, col, row) {
                     self.focus = FocusPane::Playlists;
                     self.move_selection(-1);
@@ -507,7 +543,7 @@ impl App {
                     self.move_selection(-1);
                 }
             }
-            MouseEventKind::ScrollDown => {
+            MouseEventKind::ScrollDown if !self.focus_mode => {
                 if rect_contains(self.areas.playlists_inner, col, row) {
                     self.focus = FocusPane::Playlists;
                     self.move_selection(1);

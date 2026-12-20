@@ -119,7 +119,7 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     );
 
     let hints = Paragraph::new(
-        "Tab Panel │ Enter Play │ Espacio Pausa │ x Stop │ ,/. Seek │ / Buscar │ N Nueva │ o Raíz │ ? Ayuda │ q Salir",
+        "Tab Panel │ Enter Play │ Espacio Pausa │ f Focus │ ,/. Seek │ / Buscar │ N Nueva │ ? Ayuda │ q Salir",
     )
     .style(Style::default().fg(theme::TEXT_MUTED));
     frame.render_widget(hints, rows[2]);

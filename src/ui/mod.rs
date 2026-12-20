@@ -1,3 +1,4 @@
+pub mod focus_mode;
 pub mod player_bar;
 pub mod playlists;
 pub mod theme;
@@ -14,25 +15,29 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     frame.render_widget(Block::default().style(Style::default().bg(theme::BG)), area);
 
-    let main_chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(8),
-            Constraint::Length(5),
-        ])
-        .split(area);
+    if app.focus_mode {
+        focus_mode::render(frame, area, app);
+    } else {
+        let main_chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3),
+                Constraint::Min(8),
+                Constraint::Length(5),
+            ])
+            .split(area);
 
-    render_header(frame, main_chunks[0], app);
+        render_header(frame, main_chunks[0], app);
 
-    let body_chunks = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(28), Constraint::Percentage(72)])
-        .split(main_chunks[1]);
+        let body_chunks = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(28), Constraint::Percentage(72)])
+            .split(main_chunks[1]);
 
-    playlists::render(frame, body_chunks[0], app);
-    tracks::render(frame, body_chunks[1], app);
-    player_bar::render(frame, main_chunks[2], app);
+        playlists::render(frame, body_chunks[0], app);
+        tracks::render(frame, body_chunks[1], app);
+        player_bar::render(frame, main_chunks[2], app);
+    }
 
     if let Some(modal) = &app.root_modal {
         render_input_modal(
@@ -178,6 +183,7 @@ fn render_help_modal(frame: &mut Frame, area: Rect) {
         help_line(", . / Shift+← →", "Retroceder / Adelantar 5 segundos"),
         help_line("+ / -", "Subir / Bajar volumen"),
         help_line("s / r", "Alternar Shuffle / Modo Repeat (Off, All, One)"),
+        help_line("f", "Activar / salir del Modo Focus (vinilo)"),
         help_line("/ (Esc)", "Buscar en la playlist (Esc limpia el filtro)"),
         help_line("N", "Crear nueva carpeta/playlist dentro de la raíz"),
         help_line("o", "Vincular o cambiar carpeta raíz"),
