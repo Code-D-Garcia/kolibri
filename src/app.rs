@@ -46,6 +46,7 @@ pub struct App {
     pub focus: FocusPane,
     pub root_modal: Option<InputModalState>,
     pub new_playlist_modal: Option<InputModalState>,
+    pub show_help: bool,
     pub search_query: String,
     pub search_active: bool,
     pub areas: LayoutAreas,
@@ -74,6 +75,7 @@ impl App {
             focus: FocusPane::Playlists,
             root_modal: None,
             new_playlist_modal: None,
+            show_help: false,
             search_query: String::new(),
             search_active: false,
             areas: LayoutAreas::default(),
@@ -366,6 +368,16 @@ impl App {
             return;
         }
 
+        if self.show_help {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::F(1)
+            ) {
+                self.show_help = false;
+            }
+            return;
+        }
+
         if self.search_active {
             self.handle_search_key(key);
             return;
@@ -413,6 +425,12 @@ impl App {
                     self.play_selected_track();
                 }
             }
+            KeyCode::Char('x') => {
+                self.audio.stop();
+            }
+            KeyCode::Char('?') | KeyCode::F(1) => {
+                self.show_help = true;
+            }
             KeyCode::Char('n') => self.play_next(),
             KeyCode::Char('p') => self.play_previous(),
             KeyCode::Char('N') => self.open_new_playlist_modal(),
@@ -437,7 +455,7 @@ impl App {
     }
 
     pub fn handle_mouse(&mut self, mouse: MouseEvent) {
-        if self.root_modal.is_some() || self.new_playlist_modal.is_some() {
+        if self.root_modal.is_some() || self.new_playlist_modal.is_some() || self.show_help {
             return;
         }
 

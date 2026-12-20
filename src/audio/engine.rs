@@ -9,8 +9,6 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub enum AudioCommand {
     Play(PathBuf),
-    Pause,
-    Resume,
     TogglePause,
     Stop,
     Seek(Duration),
@@ -176,20 +174,6 @@ fn run_audio_loop(
                                 state.is_paused = false;
                                 let _ = event_tx.send(AudioEvent::Error(err));
                             }
-                        }
-                    }
-                    AudioCommand::Pause => {
-                        if let Some(sink) = &state.sink {
-                            sink.pause();
-                            state.is_paused = true;
-                            let _ = event_tx.send(AudioEvent::Paused(true));
-                        }
-                    }
-                    AudioCommand::Resume => {
-                        if let Some(sink) = &state.sink {
-                            sink.play();
-                            state.is_paused = false;
-                            let _ = event_tx.send(AudioEvent::Paused(false));
                         }
                     }
                     AudioCommand::TogglePause => {

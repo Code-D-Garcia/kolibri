@@ -1,3 +1,3 @@
 pub mod engine;
 
-pub use engine::{AudioCommand, AudioEvent, AudioHandle};
+pub use engine::{AudioEvent, AudioHandle};

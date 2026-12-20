@@ -50,6 +50,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             "Nombre de la nueva carpeta/playlist (p. ej. Rock o Jazz/90s):",
             modal,
         );
+    } else if app.show_help {
+        render_help_modal(frame, area);
     }
 }
 
@@ -148,6 +150,58 @@ fn render_input_modal(
     let hint = Paragraph::new("Enter: Guardar   Esc: Cancelar")
         .style(Style::default().fg(theme::TEXT_MUTED));
     frame.render_widget(hint, rows[3]);
+}
+
+fn render_help_modal(frame: &mut Frame, area: Rect) {
+    let popup_area = centered_rect(68, 19, area);
+    frame.render_widget(Clear, popup_area);
+
+    let block = Block::default()
+        .title(Span::styled(
+            " Atajos de teclado y ratón ",
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_type(theme::BORDER_TYPE)
+        .border_style(Style::default().fg(theme::BORDER_ACTIVE))
+        .style(Style::default().bg(theme::SURFACE));
+
+    let lines = vec![
+        help_line("Tab / ← → / h l", "Cambiar foco entre Playlists y Canciones"),
+        help_line("↑ ↓ / j k", "Navegar por la lista actual"),
+        help_line("Enter", "Abrir playlist o reproducir canción"),
+        help_line("Espacio", "Pausar / Reanudar"),
+        help_line("x", "Detener reproducción"),
+        help_line("n / p", "Siguiente / Anterior canción"),
+        help_line(", . / Shift+← →", "Retroceder / Adelantar 5 segundos"),
+        help_line("+ / -", "Subir / Bajar volumen"),
+        help_line("s / r", "Alternar Shuffle / Modo Repeat (Off, All, One)"),
+        help_line("/ (Esc)", "Buscar en la playlist (Esc limpia el filtro)"),
+        help_line("N", "Crear nueva carpeta/playlist dentro de la raíz"),
+        help_line("o", "Vincular o cambiar carpeta raíz"),
+        help_line("R / F5", "Recargar biblioteca"),
+        help_line("Ratón", "Clic en listas, doble clic para reproducir, clic en barra para Seek"),
+        help_line("? / Esc / q", "Cerrar esta ayuda (? / F1) o salir (q)"),
+    ];
+
+    let body = Paragraph::new(lines)
+        .block(block)
+        .wrap(Wrap { trim: true });
+    frame.render_widget(body, popup_area);
+}
+
+fn help_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
+    Line::from(vec![
+        Span::styled(
+            format!("  {key:<18} "),
+            Style::default()
+                .fg(theme::ACCENT_WARM)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(desc, Style::default().fg(theme::TEXT_PRIMARY)),
+    ])
 }
 
 fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
